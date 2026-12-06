@@ -29,6 +29,15 @@ static inline void integrity_load_keys(void)
 }
 #endif /* CONFIG_INTEGRITY */
 
+#ifdef CONFIG_INTEGRITY_SIGNATURE
+struct key *integrity_ima_trusted_keyring(void);
+#else
+static inline struct key *integrity_ima_trusted_keyring(void)
+{
+	return NULL;
+}
+#endif
+
 /* An inode's attributes for detection of changes */
 struct integrity_inode_attributes {
 	u64 version;		/* track inode changes */

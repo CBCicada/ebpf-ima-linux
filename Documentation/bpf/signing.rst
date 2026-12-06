@@ -407,7 +407,7 @@ Keyrings
 ========
 
 ``keyring_id`` selects the trusted keyring the PKCS#7 signature is verified
-against. Four values are well-known; anything else is resolved as a caller-
+against. Five values are well-known; anything else is resolved as a caller-
 supplied key or keyring, named either by its serial or by one of the other
 ``KEY_SPEC_*`` ids:
 
@@ -424,6 +424,8 @@ supplied key or keyring, named either by its serial or by one of the other
      - platform keyring
    * - ``KEY_SPEC_BPF_KEYRING`` (``-9``)
      - the bpf keyring
+   * - ``KEY_SPEC_IMA_KEYRING`` (``-12``)
+     - trusted ``.ima`` keyring (BPF load only; ``-ENOKEY`` if unavailable)
    * - anything else
      - a caller-supplied user/session key or keyring
 
@@ -544,7 +546,7 @@ Two fields are recorded in ``prog->aux->sig`` for an LSM to inspect:
 ``keyring_type`` (``enum bpf_sig_keyring``)
     Classified purely from ``keyring_id`` whenever the program is signed:
     ``BPF_SIG_KEYRING_BUILTIN``, ``_SECONDARY``, ``_PLATFORM`` for the system
-    keyrings, ``_BPF`` for the bpf keyring, or ``_USER`` for a caller-supplied
+    keyrings, ``_BPF``/``_IMA`` for ``.bpf``/``.ima``, or ``_USER`` for a caller-supplied
     user/session keyring. It is ``BPF_SIG_KEYRING_NONE`` for an unsigned
     program.
 
@@ -580,6 +582,9 @@ Two fields are recorded in ``prog->aux->sig`` for an LSM to inspect:
      - ``0``
    * - ``KEY_SPEC_BPF_KEYRING``
      - ``BPF_SIG_KEYRING_BPF``
+     - ``0``
+   * - ``KEY_SPEC_IMA_KEYRING``
+     - ``BPF_SIG_KEYRING_IMA``
      - ``0``
    * - other (a caller-supplied key serial)
      - ``BPF_SIG_KEYRING_USER``

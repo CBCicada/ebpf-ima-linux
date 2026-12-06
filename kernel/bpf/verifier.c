@@ -23792,6 +23792,8 @@ static enum bpf_sig_keyring bpf_classify_keyring(s32 keyring_id)
 		return BPF_SIG_KEYRING_PLATFORM;
 	case KEY_SPEC_BPF_KEYRING:
 		return BPF_SIG_KEYRING_BPF;
+	case KEY_SPEC_IMA_KEYRING:
+		return BPF_SIG_KEYRING_IMA;
 	default:
 		return BPF_SIG_KEYRING_USER;
 	}
@@ -23837,6 +23839,8 @@ static int bpf_prog_verify_signature(struct bpf_verifier_env *env,
 		key = bpf_lookup_system_key(attr->keyring_id);
 	} else if (attr->keyring_id == KEY_SPEC_BPF_KEYRING) {
 		key = bpf_lookup_keyring();
+	} else if (attr->keyring_id == KEY_SPEC_IMA_KEYRING) {
+		key = bpf_lookup_ima_keyring();
 	} else if (bpf_keyring_enforced()) {
 		verbose(env, "caller-supplied keyring refused, use bpf keyring\n");
 		return -EPERM;
@@ -23846,6 +23850,10 @@ static int bpf_prog_verify_signature(struct bpf_verifier_env *env,
 	if (!key) {
 		if (attr->keyring_id == KEY_SPEC_BPF_KEYRING) {
 			verbose(env, "the bpf keyring is empty or has not been restricted\n");
+			return -ENOKEY;
+		}
+		if (attr->keyring_id == KEY_SPEC_IMA_KEYRING) {
+			verbose(env, "cannot use the trusted IMA keyring\n");
 			return -ENOKEY;
 		}
 		verbose(env, "cannot resolve signing keyring with keyring_id %d\n",

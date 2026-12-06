@@ -5,6 +5,7 @@
 #include <linux/cred.h>
 #include <linux/err.h>
 #include <linux/init.h>
+#include <linux/integrity.h>
 #include <linux/key.h>
 #include <linux/moduleparam.h>
 #include <linux/slab.h>
@@ -38,6 +39,23 @@ struct bpf_key *bpf_lookup_keyring(void)
 		return NULL;
 
 	bkey->key = bpf_keyring;
+	bkey->has_ref = false;
+	return bkey;
+}
+
+struct bpf_key *bpf_lookup_ima_keyring(void)
+{
+	struct key *ring = integrity_ima_trusted_keyring();
+	struct bpf_key *bkey;
+
+	if (!ring)
+		return NULL;
+
+	bkey = kmalloc_obj(*bkey);
+	if (!bkey)
+		return NULL;
+
+	bkey->key = ring;
 	bkey->has_ref = false;
 	return bkey;
 }

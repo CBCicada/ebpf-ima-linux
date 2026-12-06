@@ -1871,6 +1871,7 @@ enum bpf_sig_keyring {
 	BPF_SIG_KEYRING_PLATFORM,
 	BPF_SIG_KEYRING_USER,
 	BPF_SIG_KEYRING_BPF,
+	BPF_SIG_KEYRING_IMA,
 };
 
 struct bpf_prog_aux {
@@ -4066,6 +4067,7 @@ struct bpf_key {
 struct bpf_key *bpf_lookup_user_key(s32 serial, u64 flags);
 struct bpf_key *bpf_lookup_system_key(u64 id);
 struct bpf_key *bpf_lookup_keyring(void);
+struct bpf_key *bpf_lookup_ima_keyring(void);
 bool bpf_keyring_enforced(void);
 void bpf_key_put(struct bpf_key *bkey);
 int bpf_verify_pkcs7_signature(const struct bpf_dynptr *data_p,
@@ -4088,6 +4090,11 @@ static inline struct bpf_key *bpf_lookup_system_key(u64 id)
 }
 
 static inline struct bpf_key *bpf_lookup_keyring(void)
+{
+	return NULL;
+}
+
+static inline struct bpf_key *bpf_lookup_ima_keyring(void)
 {
 	return NULL;
 }

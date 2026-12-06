@@ -39,6 +39,17 @@ static const char * const keyring_name[INTEGRITY_KEYRING_MAX] = {
 #define restrict_link_to_ima restrict_link_by_digsig_builtin
 #endif
 
+struct key *integrity_ima_trusted_keyring(void)
+{
+	struct key *ring;
+
+	if (!IS_ENABLED(CONFIG_INTEGRITY_TRUSTED_KEYRING))
+		return NULL;
+
+	ring = READ_ONCE(keyring[INTEGRITY_KEYRING_IMA]);
+	return IS_ERR(ring) ? NULL : ring;
+}
+
 static struct key *integrity_keyring_from_id(const unsigned int id)
 {
 	if (id >= INTEGRITY_KEYRING_MAX)
