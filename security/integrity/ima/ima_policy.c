@@ -576,6 +576,7 @@ static bool ima_match_rule_data(struct ima_rule_entry *rule,
  * @func: LIM hook identifier
  * @mask: requested action (MAY_READ | MAY_WRITE | MAY_APPEND | MAY_EXEC)
  * @func_data: func specific data, may be NULL
+ * @prog: BPF program for BPF_PROG_CHECK, otherwise NULL
  *
  * Returns true on rule match, false on failure.
  */
@@ -583,12 +584,16 @@ static bool ima_match_rules(struct ima_rule_entry *rule,
 			    const struct mnt_idmap *idmap,
 			    struct inode *inode, const struct cred *cred,
 			    struct lsm_prop *prop, enum ima_hooks func, int mask,
-			    const char *func_data)
+			    const char *func_data, const struct bpf_prog *prog)
 {
 	int i;
 	bool result = false;
 	struct ima_rule_entry *lsm_rule = rule;
 	bool rule_reinitialized = false;
+
+	/* BPF loads consider only BPF rules; other events skip those rules. */
+	if ((func == BPF_PROG_CHECK) != (rule->func == BPF_PROG_CHECK))
+		return false;
 
 	if ((rule->flags & IMA_FUNC) &&
 	    (rule->func != func && func != POST_SETATTR))
@@ -754,6 +759,7 @@ static int get_subaction(struct ima_rule_entry *rule, enum ima_hooks func)
  * @template_desc: the template that should be used for this rule
  * @func_data: func specific data, may be NULL
  * @allowed_algos: allowlist of hash algorithms for the IMA xattr
+ * @prog: BPF program for BPF_PROG_CHECK, otherwise NULL
  *
  * Measure decision based on func/mask/fsmagic and LSM(subj/obj/type)
  * conditions.
@@ -766,7 +772,8 @@ int ima_match_policy(const struct mnt_idmap *idmap, struct inode *inode,
 		     const struct cred *cred, struct lsm_prop *prop,
 		     enum ima_hooks func, int mask, int flags, int *pcr,
 		     struct ima_template_desc **template_desc,
-		     const char *func_data, unsigned int *allowed_algos)
+		     const char *func_data, unsigned int *allowed_algos,
+		     const struct bpf_prog *prog)
 {
 	struct ima_rule_entry *entry;
 	int action = 0, actmask = flags | (flags << 1);
@@ -783,7 +790,7 @@ int ima_match_policy(const struct mnt_idmap *idmap, struct inode *inode,
 			continue;
 
 		if (!ima_match_rules(entry, idmap, inode, cred, prop,
-				     func, mask, func_data))
+				     func, mask, func_data, prog))
 			continue;
 
 		action |= entry->flags & IMA_NONACTION_FLAGS;
