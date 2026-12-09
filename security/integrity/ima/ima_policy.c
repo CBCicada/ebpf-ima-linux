@@ -20,6 +20,7 @@
 #include <linux/ima.h>
 
 #include "ima.h"
+#include "ima_bpf_policy.h"
 
 /* flags definitions */
 #define IMA_FUNC	0x0001
@@ -39,6 +40,10 @@
 #define IMA_EGID	0x4000
 #define IMA_FGROUP	0x8000
 #define IMA_FS_SUBTYPE	0x10000
+#define IMA_BPF_PROG_TYPE	0x20000
+#define IMA_BPF_ATTACH_TYPE	0x40000
+#define IMA_BPF_ATTACH_FUNC	0x80000
+#define IMA_BPF_KEYRINGS	0x100000
 
 #define UNKNOWN		0
 #define MEASURE		0x0001	/* same as IMA_MEASURE */
@@ -117,6 +122,9 @@ struct ima_rule_entry {
 	bool (*fgroup_op)(vfsgid_t vfsgid, kgid_t rule_gid); /* vfsgid_eq_kgid(), vfsgid_gt_kgid(), vfsgid_lt_kgid() */
 	int pcr;
 	unsigned int allowed_algos; /* bitfield of allowed hash algorithms */
+	unsigned int appraise_keyrings;
+	enum bpf_prog_type prog_type;
+	enum bpf_attach_type expected_attach_type;
 	struct {
 		void *rule;	/* LSM file metadata specific */
 		char *args_p;	/* audit value */
@@ -124,6 +132,7 @@ struct ima_rule_entry {
 	} lsm[MAX_LSM_RULES];
 	char *fsname;
 	char *fs_subtype;
+	char *attach_func;
 	struct ima_rule_opt_list *keyrings; /* Measure keys added to these keyrings */
 	struct ima_rule_opt_list *label; /* Measure data grouped under this label */
 	struct ima_template_desc *template;
@@ -409,7 +418,9 @@ static void ima_free_rule(struct ima_rule_entry *entry)
 	 */
 	kfree(entry->fsname);
 	kfree(entry->fs_subtype);
+	kfree(entry->attach_func);
 	ima_free_rule_opt_list(entry->keyrings);
+	ima_free_rule_opt_list(entry->label);
 	ima_lsm_free_rule(entry);
 	kfree(entry);
 }
@@ -600,6 +611,17 @@ static bool ima_match_rules(struct ima_rule_entry *rule,
 		return false;
 
 	switch (func) {
+	case BPF_PROG_CHECK:
+		if ((rule->flags & IMA_BPF_PROG_TYPE) && rule->prog_type != prog->type)
+			return false;
+		if ((rule->flags & IMA_BPF_ATTACH_TYPE) &&
+		    rule->expected_attach_type != prog->expected_attach_type)
+			return false;
+		if (rule->attach_func &&
+		    (!prog->aux->attach_func_name ||
+		     strcmp(rule->attach_func, prog->aux->attach_func_name)))
+			return false;
+		break;
 	case POLICY_CHECK:
 		if (inode)
 			break;
@@ -739,7 +761,8 @@ static int get_subaction(struct ima_rule_entry *rule, enum ima_hooks func)
 	case FILE_CHECK:
 	case POST_SETATTR:
 		return IMA_FILE_APPRAISE;
-	case MODULE_CHECK ... MAX_CHECK - 1:
+	case BPF_PROG_CHECK:
+		return 0;
 	default:
 		return IMA_READ_APPRAISE;
 	}
@@ -760,6 +783,7 @@ static int get_subaction(struct ima_rule_entry *rule, enum ima_hooks func)
  * @func_data: func specific data, may be NULL
  * @allowed_algos: allowlist of hash algorithms for the IMA xattr
  * @prog: BPF program for BPF_PROG_CHECK, otherwise NULL
+ * @allowed_keyrings: allowed verification classes from the BPF appraisal rule
  *
  * Measure decision based on func/mask/fsmagic and LSM(subj/obj/type)
  * conditions.
@@ -773,7 +797,7 @@ int ima_match_policy(const struct mnt_idmap *idmap, struct inode *inode,
 		     enum ima_hooks func, int mask, int flags, int *pcr,
 		     struct ima_template_desc **template_desc,
 		     const char *func_data, unsigned int *allowed_algos,
-		     const struct bpf_prog *prog)
+		     const struct bpf_prog *prog, unsigned int *allowed_keyrings)
 {
 	struct ima_rule_entry *entry;
 	int action = 0, actmask = flags | (flags << 1);
@@ -805,6 +829,8 @@ int ima_match_policy(const struct mnt_idmap *idmap, struct inode *inode,
 			if (allowed_algos &&
 			    entry->flags & IMA_VALIDATE_ALGOS)
 				*allowed_algos = entry->allowed_algos;
+			if (allowed_keyrings && func == BPF_PROG_CHECK)
+				*allowed_keyrings = entry->appraise_keyrings;
 		}
 
 		if (entry->action & IMA_DO_MASK)
@@ -1109,6 +1135,7 @@ enum policy_opt {
 	Opt_digest_type,
 	Opt_appraise_type, Opt_appraise_flag, Opt_appraise_algos,
 	Opt_permit_directio, Opt_pcr, Opt_template, Opt_keyrings,
+	Opt_prog_type, Opt_expected_attach_type, Opt_attach_func, Opt_appraise_keyrings,
 	Opt_label, Opt_err
 };
 
@@ -1159,6 +1186,10 @@ static const match_table_t policy_tokens = {
 	{Opt_pcr, "pcr=%s"},
 	{Opt_template, "template=%s"},
 	{Opt_keyrings, "keyrings=%s"},
+	{Opt_prog_type, "prog_type=%s"},
+	{Opt_expected_attach_type, "expected_attach_type=%s"},
+	{Opt_attach_func, "attach_func=%s"},
+	{Opt_appraise_keyrings, "appraise_keyrings=%s"},
 	{Opt_label, "label=%s"},
 	{Opt_err, NULL}
 };
@@ -1376,6 +1407,27 @@ static bool ima_validate_rule(struct ima_rule_entry *entry)
 			return false;
 
 		break;
+	case BPF_PROG_CHECK:
+		if (entry->action & ~(MEASURE | DONT_MEASURE | APPRAISE |
+				      DONT_APPRAISE | AUDIT | DONT_AUDIT))
+			return false;
+		if (entry->flags & ~(IMA_FUNC | IMA_UID | IMA_EUID | IMA_GID |
+				     IMA_EGID | IMA_PCR | IMA_BPF_PROG_TYPE |
+				     IMA_BPF_ATTACH_TYPE | IMA_BPF_ATTACH_FUNC |
+				     IMA_BPF_KEYRINGS))
+			return false;
+		if (entry->appraise_keyrings && entry->action != APPRAISE)
+			return false;
+		if ((entry->flags & IMA_BPF_ATTACH_TYPE) &&
+		    (!(entry->flags & IMA_BPF_PROG_TYPE) || entry->prog_type !=
+		     bpf_expected_attach_prog_type(entry->expected_attach_type)))
+			return false;
+		if (entry->lsm[LSM_OBJ_USER].args_p || entry->lsm[LSM_OBJ_ROLE].args_p ||
+		    entry->lsm[LSM_OBJ_TYPE].args_p)
+			return false;
+		if (!IS_ENABLED(CONFIG_IMA_LSM_RULES) && ima_rule_contains_lsm_cond(entry))
+			return false;
+		break;
 	case SETXATTR_CHECK:
 		/* any action other than APPRAISE is unsupported */
 		if (entry->action != APPRAISE)
@@ -1445,12 +1497,38 @@ static unsigned int ima_parse_appraise_algos(char *arg)
 	return res;
 }
 
+static const char * const bpf_keyring_names[] = {
+	[BPF_SIG_KEYRING_BPF] = "bpf",
+	[BPF_SIG_KEYRING_IMA] = "ima",
+	[BPF_SIG_KEYRING_BUILTIN] = "builtin",
+	[BPF_SIG_KEYRING_SECONDARY] = "secondary",
+	[BPF_SIG_KEYRING_PLATFORM] = "platform",
+};
+
+static unsigned int ima_parse_appraise_keyrings(char *arg)
+{
+	unsigned int mask = 0;
+	char *name;
+	int i;
+
+	while ((name = strsep(&arg, ","))) {
+		for (i = 0; i < ARRAY_SIZE(bpf_keyring_names); i++)
+			if (bpf_keyring_names[i] && !strcmp(name, bpf_keyring_names[i]))
+				break;
+		if (i == ARRAY_SIZE(bpf_keyring_names) || (mask & BIT(i)))
+			return 0;
+		mask |= BIT(i);
+	}
+	return mask;
+}
+
 static int ima_parse_rule(char *rule, struct ima_rule_entry *entry)
 {
 	struct audit_buffer *ab;
 	char *from;
 	char *p;
 	bool eid_token; /* either euid or egid */
+	bool appraise_flag = false;
 	struct ima_template_desc *template_desc;
 	int result = 0;
 
@@ -1582,10 +1660,47 @@ static int ima_parse_rule(char *rule, struct ima_rule_entry *entry)
 				entry->func = CRITICAL_DATA;
 			else if (strcmp(args[0].from, "SETXATTR_CHECK") == 0)
 				entry->func = SETXATTR_CHECK;
+			else if (IS_ENABLED(CONFIG_BPF_SYSCALL) &&
+				 !strcmp(args[0].from, "BPF_PROG_CHECK"))
+				entry->func = BPF_PROG_CHECK;
 			else
 				result = -EINVAL;
 			if (!result)
 				entry->flags |= IMA_FUNC;
+			break;
+		case Opt_prog_type:
+			ima_log_string(ab, "prog_type", args[0].from);
+			result = ima_bpf_prog_type(args[0].from);
+			if (result < 0 || (entry->flags & IMA_BPF_PROG_TYPE)) {
+				result = -EINVAL;
+				break;
+			}
+			entry->prog_type = result;
+			entry->flags |= IMA_BPF_PROG_TYPE;
+			result = 0;
+			break;
+		case Opt_expected_attach_type:
+			ima_log_string(ab, "expected_attach_type", args[0].from);
+			result = match_string(ima_bpf_attach_names,
+					      ARRAY_SIZE(ima_bpf_attach_names), args[0].from);
+			if (result < 0 || (entry->flags & IMA_BPF_ATTACH_TYPE)) {
+				result = -EINVAL;
+				break;
+			}
+			entry->expected_attach_type = result;
+			entry->flags |= IMA_BPF_ATTACH_TYPE;
+			result = 0;
+			break;
+		case Opt_attach_func:
+			ima_log_string(ab, "attach_func", args[0].from);
+			if (entry->attach_func) {
+				result = -EINVAL;
+				break;
+			}
+			entry->attach_func = match_strdup(args);
+			if (!entry->attach_func)
+				result = -ENOMEM;
+			entry->flags |= IMA_BPF_ATTACH_FUNC;
 			break;
 		case Opt_mask:
 			ima_log_string(ab, "mask", args[0].from);
@@ -1888,6 +2003,7 @@ static int ima_parse_rule(char *rule, struct ima_rule_entry *entry)
 			break;
 		case Opt_appraise_flag:
 			ima_log_string(ab, "appraise_flag", args[0].from);
+			appraise_flag = true;
 			break;
 		case Opt_appraise_algos:
 			ima_log_string(ab, "appraise_algos", args[0].from);
@@ -1907,6 +2023,17 @@ static int ima_parse_rule(char *rule, struct ima_rule_entry *entry)
 
 			entry->flags |= IMA_VALIDATE_ALGOS;
 
+			break;
+		case Opt_appraise_keyrings:
+			ima_log_string(ab, "appraise_keyrings", args[0].from);
+			if (entry->flags & IMA_BPF_KEYRINGS) {
+				result = -EINVAL;
+				break;
+			}
+			entry->appraise_keyrings = ima_parse_appraise_keyrings(args[0].from);
+			if (!entry->appraise_keyrings)
+				result = -EINVAL;
+			entry->flags |= IMA_BPF_KEYRINGS;
 			break;
 		case Opt_permit_directio:
 			entry->flags |= IMA_PERMIT_DIRECTIO;
@@ -1949,10 +2076,21 @@ static int ima_parse_rule(char *rule, struct ima_rule_entry *entry)
 			break;
 		}
 	}
+	if (entry->func == BPF_PROG_CHECK && appraise_flag)
+		result = -EINVAL;
 	if (!result && !ima_validate_rule(entry))
 		result = -EINVAL;
 	else if (entry->action == APPRAISE)
 		temp_ima_appraise |= ima_appraise_flag(entry->func);
+
+	if (!result && entry->func == BPF_PROG_CHECK && entry->action == APPRAISE &&
+	    !(entry->flags & IMA_BPF_KEYRINGS)) {
+		int i;
+
+		for (i = 0; i < ARRAY_SIZE(bpf_keyring_names); i++)
+			if (bpf_keyring_names[i])
+				entry->appraise_keyrings |= BIT(i);
+	}
 
 	if (!result && entry->flags & IMA_MODSIG_ALLOWED) {
 		template_desc = entry->template ? entry->template :
@@ -2171,6 +2309,13 @@ int ima_policy_show(struct seq_file *m, void *v)
 
 	if (entry->flags & IMA_FUNC)
 		policy_func_show(m, entry->func);
+	if (entry->flags & IMA_BPF_PROG_TYPE)
+		seq_printf(m, "prog_type=%s ", ima_bpf_prog_type_name(entry->prog_type));
+	if (entry->flags & IMA_BPF_ATTACH_TYPE)
+		seq_printf(m, "expected_attach_type=%s ",
+			   ima_bpf_attach_names[entry->expected_attach_type]);
+	if (entry->attach_func)
+		seq_printf(m, "attach_func=%s ", entry->attach_func);
 
 	if ((entry->flags & IMA_MASK) || (entry->flags & IMA_INMASK)) {
 		if (entry->flags & IMA_MASK)
@@ -2297,6 +2442,18 @@ int ima_policy_show(struct seq_file *m, void *v)
 		seq_puts(m, "appraise_algos=");
 		ima_policy_show_appraise_algos(m, entry->allowed_algos);
 		seq_puts(m, " ");
+	}
+	if (entry->flags & IMA_BPF_KEYRINGS) {
+		unsigned int mask = entry->appraise_keyrings;
+
+		seq_puts(m, "appraise_keyrings=");
+		for (i = 0; mask; i++) {
+			if (!(mask & BIT(i)))
+				continue;
+			mask &= ~BIT(i);
+			seq_puts(m, bpf_keyring_names[i]);
+			seq_putc(m, mask ? ',' : ' ');
+		}
 	}
 
 	for (i = 0; i < MAX_LSM_RULES; i++) {

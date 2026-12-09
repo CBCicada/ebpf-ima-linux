@@ -431,7 +431,7 @@ int ima_get_action(const struct mnt_idmap *idmap, struct inode *inode,
 		   enum ima_hooks func, int *pcr,
 		   struct ima_template_desc **template_desc,
 		   const char *func_data, unsigned int *allowed_algos,
-		   const struct bpf_prog *prog);
+		   const struct bpf_prog *prog, unsigned int *allowed_keyrings);
 int ima_must_measure(struct inode *inode, int mask, enum ima_hooks func);
 int ima_collect_measurement(struct ima_iint_cache *iint, struct file *file,
 			    void *buf, loff_t size, enum hash_algo algo,
@@ -463,7 +463,7 @@ int ima_match_policy(const struct mnt_idmap *idmap, struct inode *inode,
 		     enum ima_hooks func, int mask, int flags, int *pcr,
 		     struct ima_template_desc **template_desc,
 		     const char *func_data, unsigned int *allowed_algos,
-		     const struct bpf_prog *prog);
+		     const struct bpf_prog *prog, unsigned int *allowed_keyrings);
 void ima_init_policy(void);
 void ima_update_policy(void);
 void ima_update_policy_flags(void);

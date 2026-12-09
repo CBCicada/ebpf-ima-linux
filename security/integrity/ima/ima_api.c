@@ -176,6 +176,7 @@ err_out:
  * @func_data: func specific data, may be NULL
  * @allowed_algos: allowlist of hash algorithms for the IMA xattr
  * @prog: BPF program for BPF_PROG_CHECK, otherwise NULL
+ * @allowed_keyrings: allowed verification classes from the BPF appraisal rule
  *
  * The policy is defined in terms of keypairs:
  *		subj=, obj=, type=, func=, mask=, fsmagic=
@@ -194,7 +195,7 @@ int ima_get_action(const struct mnt_idmap *idmap, struct inode *inode,
 		   enum ima_hooks func, int *pcr,
 		   struct ima_template_desc **template_desc,
 		   const char *func_data, unsigned int *allowed_algos,
-		   const struct bpf_prog *prog)
+		   const struct bpf_prog *prog, unsigned int *allowed_keyrings)
 {
 	int flags = IMA_MEASURE | IMA_AUDIT | IMA_APPRAISE | IMA_HASH;
 
@@ -202,7 +203,7 @@ int ima_get_action(const struct mnt_idmap *idmap, struct inode *inode,
 
 	return ima_match_policy(idmap, inode, cred, prop, func, mask,
 				flags, pcr, template_desc, func_data,
-				allowed_algos, prog);
+				allowed_algos, prog, allowed_keyrings);
 }
 
 static bool ima_get_verity_digest(struct ima_iint_cache *iint,

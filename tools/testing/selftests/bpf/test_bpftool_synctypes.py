@@ -406,8 +406,10 @@ class BpfHeaderExtractor(FileExtractor):
 
     def get_attach_type_map(self):
         if not self.attach_types:
-          names = self.get_enum('bpf_attach_type')
-          self.attach_types = self.make_enum_map(names, 'BPF_')
+            parser = InlineListParser(self.reader)
+            parser.search_block(r'#define __BPF_ATTACH_TYPE_MAPPER\(FN\)')
+            names = parser.parse(re.compile(r'FN\((BPF_\w+)\)'), r'[^\\]\n$')
+            self.attach_types = self.make_enum_map(names, 'BPF_')
         return self.attach_types
 
     def get_cgroup_attach_type_map(self):
