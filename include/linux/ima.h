@@ -17,7 +17,6 @@ struct linux_binprm;
 struct bpf_prog;
 
 #ifdef CONFIG_IMA
-int ima_bpf_prog_check(const struct bpf_prog *prog);
 extern enum hash_algo ima_get_current_hash_algo(void);
 extern int ima_file_hash(struct file *file, char *buf, size_t buf_size);
 extern int ima_inode_hash(struct inode *inode, char *buf, size_t buf_size);
@@ -99,6 +98,15 @@ static inline bool is_ima_appraise_enabled(void)
 	return 0;
 }
 #endif /* CONFIG_IMA_APPRAISE */
+
+#if defined(CONFIG_IMA) && defined(CONFIG_BPF_SYSCALL)
+int ima_bpf_prog_check(const struct bpf_prog *prog);
+#else
+static inline int ima_bpf_prog_check(const struct bpf_prog *prog)
+{
+	return 0;
+}
+#endif
 
 #if defined(CONFIG_IMA_APPRAISE) && defined(CONFIG_INTEGRITY_TRUSTED_KEYRING)
 extern bool ima_appraise_signature(enum kernel_read_file_id func);

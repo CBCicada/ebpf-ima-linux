@@ -18,6 +18,7 @@
 #include <linux/module.h>
 #include <linux/file.h>
 #include <linux/binfmts.h>
+#include <linux/bpf.h>
 #include <linux/kernel_read_file.h>
 #include <linux/mount.h>
 #include <linux/mman.h>
@@ -28,6 +29,7 @@
 #include <linux/iversion.h>
 #include <linux/evm.h>
 #include <linux/crash_dump.h>
+#include <keys/system_keyring.h>
 
 #include "ima.h"
 
@@ -1075,6 +1077,51 @@ static int ima_post_load_data(char *buf, loff_t size,
 
 	return 0;
 }
+
+#ifdef CONFIG_BPF_SYSCALL
+int ima_bpf_prog_check(const struct bpf_prog *prog)
+{
+	unsigned int flags = READ_ONCE(ima_bpf_policy_actions);
+	unsigned int allowed_keyrings = 0;
+	struct lsm_prop prop;
+	const char *cause = NULL;
+	int action, rc = 0, ret = 0;
+
+	if (!flags)
+		return 0;
+
+	security_current_getlsmprop_subj(&prop);
+	action = ima_match_policy(NULL, NULL, current_cred(), &prop,
+				  BPF_PROG_CHECK, 0, flags, NULL, NULL, NULL,
+				  NULL, prog, &allowed_keyrings);
+
+	if (IS_ENABLED(CONFIG_IMA_APPRAISE) && (action & IMA_APPRAISE)) {
+		rc = is_binary_blacklisted(prog->digest, sizeof(prog->digest));
+		if (rc) {
+			cause = "blacklisted-hash";
+		} else if (prog->aux->sig.verdict != BPF_SIG_VERIFIED) {
+			cause = "signature-required";
+			rc = -ENODATA;
+		} else if (!(allowed_keyrings & BIT(prog->aux->sig.keyring_type))) {
+			cause = "disallowed-keyring";
+			rc = -EKEYREJECTED;
+		}
+
+		if (rc) {
+			integrity_audit_msg(AUDIT_INTEGRITY_DATA, NULL, prog->aux->name,
+					    "appraise_bpf", cause, rc, 0, rc);
+			if (is_ima_appraise_enabled())
+				ret = -EACCES;
+		}
+	}
+
+	/*
+	 * TODO: If IMA_MEASURE matched and !ret, record the allowed load.
+	 * TODO: If IMA_AUDIT matched, report the outcome even on denial.
+	 */
+	return ret;
+}
+#endif
 
 /**
  * process_buffer_measurement - Measure the buffer or the buffer data hash

@@ -56,6 +56,7 @@ enum binary_lists {
 
 /* current content of the policy */
 extern int ima_policy_flag;
+extern unsigned int ima_bpf_policy_actions;
 
 extern struct mutex ima_write_mutex;
 

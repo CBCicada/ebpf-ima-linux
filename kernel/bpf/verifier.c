@@ -24,6 +24,7 @@
 #include <linux/error-injection.h>
 #include <linux/bpf_lsm.h>
 #include <linux/security.h>
+#include <linux/ima.h>
 #include <linux/verification.h>
 #include <linux/keyctl.h>
 #include <linux/btf_ids.h>
@@ -24360,6 +24361,9 @@ skip_full_check:
 		env->prog->expected_attach_type = 0;
 
 	env->prog = __bpf_prog_select_runtime(env, env->prog, &ret);
+	/* A denial here still releases insn_array->used via err_release_maps. */
+	if (!ret)
+		ret = ima_bpf_prog_check(env->prog);
 
 err_release_maps:
 	if (ret)

@@ -61,6 +61,7 @@
 static size_t max_rule_len;
 
 int ima_policy_flag;
+unsigned int ima_bpf_policy_actions;
 static int temp_ima_appraise;
 static int build_ima_appraise __ro_after_init;
 
@@ -871,6 +872,7 @@ void ima_update_policy_flags(void)
 {
 	struct ima_rule_entry *entry;
 	int new_policy_flag = 0;
+	unsigned int bpf_actions = 0;
 	struct list_head *ima_rules_tmp;
 
 	rcu_read_lock();
@@ -895,6 +897,11 @@ void ima_update_policy_flags(void)
 			continue;
 		}
 
+		if (entry->func == BPF_PROG_CHECK) {
+			bpf_actions |= entry->action & (IMA_MEASURE | IMA_APPRAISE | IMA_AUDIT);
+			continue;
+		}
+
 		if (entry->action & IMA_DO_MASK)
 			new_policy_flag |= entry->action;
 	}
@@ -905,6 +912,9 @@ void ima_update_policy_flags(void)
 		new_policy_flag &= ~IMA_APPRAISE;
 
 	ima_policy_flag = new_policy_flag;
+	if (!(ima_appraise & (IMA_APPRAISE_ENFORCE | IMA_APPRAISE_LOG | IMA_APPRAISE_FIX)))
+		bpf_actions &= ~IMA_APPRAISE;
+	WRITE_ONCE(ima_bpf_policy_actions, bpf_actions);
 }
 
 static int ima_appraise_flag(enum ima_hooks func)
