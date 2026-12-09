@@ -2882,6 +2882,7 @@ bool bpf_jit_bypass_spec_v4(void);
 #ifdef CONFIG_BPF_SYSCALL
 DECLARE_PER_CPU(int, bpf_prog_active);
 extern struct mutex bpf_stats_enabled_mutex;
+enum bpf_prog_type bpf_expected_attach_prog_type(enum bpf_attach_type type);
 
 /*
  * Block execution of BPF programs attached to instrumentation (perf,
@@ -3508,6 +3509,11 @@ bpf_prog_run_array_sleepable(const struct bpf_prog_array *array,
 }
 
 #else /* !CONFIG_BPF_SYSCALL */
+static inline enum bpf_prog_type bpf_expected_attach_prog_type(enum bpf_attach_type type)
+{
+	return BPF_PROG_TYPE_UNSPEC;
+}
+
 static inline struct bpf_prog *bpf_prog_get(u32 ufd)
 {
 	return ERR_PTR(-EOPNOTSUPP);

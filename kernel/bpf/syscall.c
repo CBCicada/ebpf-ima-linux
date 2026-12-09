@@ -4548,6 +4548,27 @@ attach_type_to_prog_type(enum bpf_attach_type attach_type)
 	}
 }
 
+enum bpf_prog_type bpf_expected_attach_prog_type(enum bpf_attach_type type)
+{
+	switch (type) {
+	case BPF_XDP_DEVMAP:
+	case BPF_XDP_CPUMAP:
+		return BPF_PROG_TYPE_XDP;
+	case BPF_SK_REUSEPORT_SELECT:
+	case BPF_SK_REUSEPORT_SELECT_OR_MIGRATE:
+		return BPF_PROG_TYPE_SK_REUSEPORT;
+	case BPF_TRACE_KPROBE_MULTI:
+	case BPF_TRACE_UPROBE_MULTI:
+	case BPF_TRACE_KPROBE_SESSION:
+	case BPF_TRACE_UPROBE_SESSION:
+		return BPF_PROG_TYPE_KPROBE;
+	case BPF_NETFILTER:
+		return BPF_PROG_TYPE_NETFILTER;
+	default:
+		return attach_type_to_prog_type(type);
+	}
+}
+
 static int bpf_prog_attach_check_attach_type(const struct bpf_prog *prog,
 					     enum bpf_attach_type attach_type)
 {
