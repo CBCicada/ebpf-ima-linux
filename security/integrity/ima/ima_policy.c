@@ -1507,6 +1507,11 @@ static unsigned int ima_parse_appraise_algos(char *arg)
 	return res;
 }
 
+const char *ima_bpf_prog_type_name(enum bpf_prog_type type)
+{
+	return ima_bpf_prog_names[type];
+}
+
 static const char * const bpf_keyring_names[] = {
 	[BPF_SIG_KEYRING_BPF] = "bpf",
 	[BPF_SIG_KEYRING_IMA] = "ima",
@@ -1514,6 +1519,19 @@ static const char * const bpf_keyring_names[] = {
 	[BPF_SIG_KEYRING_SECONDARY] = "secondary",
 	[BPF_SIG_KEYRING_PLATFORM] = "platform",
 };
+
+const char *ima_bpf_keyring_name(enum bpf_sig_keyring ring)
+{
+	/*
+	 * BPF can verify a signature with a caller-supplied keyring.
+	 * Report that result even though IMA does not trust it for appraisal.
+	 */
+	if (ring == BPF_SIG_KEYRING_USER)
+		return "user";
+	if (ring >= ARRAY_SIZE(bpf_keyring_names) || !bpf_keyring_names[ring])
+		return "unknown";
+	return bpf_keyring_names[ring];
+}
 
 static unsigned int ima_parse_appraise_keyrings(char *arg)
 {

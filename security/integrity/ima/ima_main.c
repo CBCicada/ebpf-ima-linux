@@ -32,6 +32,7 @@
 #include <keys/system_keyring.h>
 
 #include "ima.h"
+#include "ima_bpf_policy.h"
 
 #ifdef CONFIG_IMA_APPRAISE
 int ima_appraise = IMA_APPRAISE_ENFORCE;
@@ -1079,6 +1080,48 @@ static int ima_post_load_data(char *buf, loff_t size,
 }
 
 #ifdef CONFIG_BPF_SYSCALL
+static void ima_audit_bpf_prog(const struct bpf_prog *prog, int action,
+			       unsigned int allowed_keyrings, const char *cause,
+			       int rc, int ret)
+{
+	struct audit_buffer *ab;
+	const char *appraisal = "not_requested";
+
+	ab = audit_log_start(audit_context(), GFP_KERNEL, AUDIT_INTEGRITY_RULE);
+	if (!ab)
+		return;
+
+	audit_log_format(ab, "op=bpf_prog_load name=");
+	audit_log_untrustedstring(ab, prog->aux->name);
+	audit_log_format(ab, " prog_type=%s hash=\"sha256:%*phN\"",
+			 ima_bpf_prog_type_name(prog->type),
+			 (int)sizeof(prog->digest), prog->digest);
+	if (prog->aux->sig.verdict == BPF_SIG_VERIFIED)
+		audit_log_format(ab, " bpf_verify=verified:%s",
+				 ima_bpf_keyring_name(prog->aux->sig.keyring_type));
+	else
+		audit_log_format(ab, " bpf_verify=unsigned");
+
+	if (action & IMA_APPRAISE) {
+		appraisal = rc ? "fail" : "pass";
+		audit_log_format(ab, " appraise_keyrings=");
+		/* Print one allowed keyring at a time. */
+		while (allowed_keyrings) {
+			unsigned int ring = __ffs(allowed_keyrings);
+
+			allowed_keyrings &= ~BIT(ring);
+			audit_log_format(ab, "%s%s", ima_bpf_keyring_name(ring),
+					 allowed_keyrings ? "," : "");
+		}
+	}
+	audit_log_format(ab, " appraisal=%s decision=%s", appraisal,
+			 ret ? "deny" : "continue");
+	if (rc)
+		audit_log_format(ab, " cause=%s errno=%d", cause, rc);
+	audit_log_task_info(ab);
+	audit_log_end(ab);
+}
+
 int ima_bpf_prog_check(const struct bpf_prog *prog)
 {
 	unsigned int flags = READ_ONCE(ima_bpf_policy_actions);
@@ -1115,10 +1158,10 @@ int ima_bpf_prog_check(const struct bpf_prog *prog)
 		}
 	}
 
-	/*
-	 * TODO: If IMA_MEASURE matched and !ret, record the allowed load.
-	 * TODO: If IMA_AUDIT matched, report the outcome even on denial.
-	 */
+	/* TODO: If IMA_MEASURE matched and !ret, record the allowed load. */
+	if (action & IMA_AUDIT)
+		ima_audit_bpf_prog(prog, action, allowed_keyrings, cause, rc, ret);
+
 	return ret;
 }
 #endif

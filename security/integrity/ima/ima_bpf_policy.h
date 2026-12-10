@@ -25,10 +25,8 @@ static const char * const ima_bpf_prog_names[__MAX_BPF_PROG_TYPE] = {
 #endif
 };
 
-static inline const char *ima_bpf_prog_type_name(enum bpf_prog_type type)
-{
-	return ima_bpf_prog_names[type];
-}
+const char *ima_bpf_prog_type_name(enum bpf_prog_type type);
+const char *ima_bpf_keyring_name(enum bpf_sig_keyring ring);
 
 static inline int ima_bpf_prog_type(const char *name)
 {
