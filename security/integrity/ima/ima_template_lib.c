@@ -10,6 +10,8 @@
  */
 
 #include "ima_template_lib.h"
+#include "ima_bpf_policy.h"
+#include <crypto/sha2.h>
 #include <linux/xattr.h>
 #include <linux/evm.h>
 
@@ -33,13 +35,15 @@ enum data_formats {
 enum digest_type {
 	DIGEST_TYPE_IMA,
 	DIGEST_TYPE_VERITY,
+	DIGEST_TYPE_BPF,
 	DIGEST_TYPE__LAST
 };
 
 #define DIGEST_TYPE_NAME_LEN_MAX 7	/* including NUL */
 static const char * const digest_type_name[DIGEST_TYPE__LAST] = {
 	[DIGEST_TYPE_IMA] = "ima",
-	[DIGEST_TYPE_VERITY] = "verity"
+	[DIGEST_TYPE_VERITY] = "verity",
+	[DIGEST_TYPE_BPF] = "bpf",
 };
 
 static int ima_write_template_field_data(const void *data, const u32 datalen,
@@ -299,7 +303,7 @@ static int ima_eventdigest_init_common(const u8 *digest, u32 digestsize,
 	 *
 	 *    where 'DATA_FMT_DIGEST' is the original digest format ('d')
 	 *      with a hash size limitation of 20 bytes,
-	 *    where <digest type> is either "ima" or "verity",
+	 *    where <digest type> is "ima", "verity", or "bpf",
 	 *    where <hash algo> is the hash_algo_name[] string.
 	 */
 	u8 buffer[DIGEST_TYPE_NAME_LEN_MAX + CRYPTO_MAX_ALG_NAME + 2 +
@@ -438,6 +442,11 @@ int ima_eventdigest_ngv2_init(struct ima_event_data *event_data,
 
 	if (event_data->violation)	/* recording a violation. */
 		goto out;
+	if (event_data->bpf_prog)
+		return ima_eventdigest_init_common(event_data->bpf_prog->digest,
+						   sizeof(event_data->bpf_prog->digest),
+						   DIGEST_TYPE_BPF, HASH_ALGO_SHA256,
+						   field_data);
 
 	cur_digest = event_data->iint->ima_hash->digest;
 	cur_digestsize = event_data->iint->ima_hash->length;
@@ -485,6 +494,74 @@ int ima_eventdigest_modsig_init(struct ima_event_data *event_data,
 	return ima_eventdigest_init_common(cur_digest, cur_digestsize,
 					   DIGEST_TYPE__LAST, hash_algo,
 					   field_data);
+}
+
+int ima_bpf_sig_state_init(struct ima_event_data *event_data,
+			   struct ima_field_data *field_data)
+{
+	const struct bpf_prog *prog = event_data->bpf_prog;
+	char *state;
+
+	if (!prog)
+		return 0;
+	if (prog->aux->sig.verdict != BPF_SIG_VERIFIED)
+		return ima_write_template_field_data("unsigned", sizeof("unsigned") - 1,
+						     DATA_FMT_STRING, field_data);
+
+	state = kasprintf(GFP_KERNEL, "verified:%s",
+			  ima_bpf_keyring_name(prog->aux->sig.keyring_type));
+	if (!state)
+		return -ENOMEM;
+	field_data->data = state;
+	field_data->len = strlen(state) + 1;
+	return 0;
+}
+
+int ima_bpf_meta_digest_init(struct ima_event_data *event_data,
+			     struct ima_field_data *field_data)
+{
+	const struct bpf_prog *prog = event_data->bpf_prog;
+	const u8 *data = event_data->bpf_metadata;
+	/* The sum of the map value sizes must equal bpf_metadata_len. */
+	u32 remaining = event_data->bpf_metadata_len;
+	u8 digest[SHA256_DIGEST_SIZE];
+	struct sha256_ctx ctx;
+	__le32 word;
+	u32 i;
+
+	if (!IS_ENABLED(CONFIG_BPF_SYSCALL) || !prog ||
+	    prog->aux->sig.verdict != BPF_SIG_VERIFIED || !prog->aux->used_map_cnt)
+		return 0;
+	if (!data)
+		return -EINVAL;
+
+	/*
+	 * BPF signs the instructions and map values. For d-bpf-meta, hash
+	 * the metadata in used_maps order:
+	 *
+	 *   le32(N) | le32(size[0]) | value[0] | ... | le32(size[N-1]) | value[N-1]
+	 *
+	 * N is the number of maps covered by the signature.
+	 */
+	sha256_init(&ctx);
+	word = cpu_to_le32(prog->aux->used_map_cnt);
+	sha256_update(&ctx, (const u8 *)&word, sizeof(word));
+	for (i = 0; i < prog->aux->used_map_cnt; i++) {
+		u32 len = prog->aux->used_maps[i]->value_size;
+
+		if (len > remaining)
+			return -EINVAL;
+		word = cpu_to_le32(len);
+		sha256_update(&ctx, (const u8 *)&word, sizeof(word));
+		sha256_update(&ctx, data, len);
+		data += len;
+		remaining -= len;
+	}
+	if (remaining)
+		return -EINVAL;
+	sha256_final(&ctx, digest);
+	return ima_eventdigest_init_common(digest, sizeof(digest), DIGEST_TYPE__LAST,
+					   HASH_ALGO_SHA256, field_data);
 }
 
 static int ima_eventname_init_common(struct ima_event_data *event_data,

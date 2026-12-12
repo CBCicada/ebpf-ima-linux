@@ -93,6 +93,9 @@ struct ima_event_data {
 	const char *violation;
 	const void *buf;
 	int buf_len;
+	const struct bpf_prog *bpf_prog;
+	const u8 *bpf_metadata;
+	u32 bpf_metadata_len;
 };
 
 /* IMA template field data definition */
