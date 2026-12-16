@@ -1929,6 +1929,7 @@ struct bpf_prog_aux {
 		s32 keyring_serial;
 		u8 keyring_type;
 		u8 verdict;
+		u8 meta_digest[SHA256_DIGEST_SIZE];
 	} sig;
 	u64 prog_array_member_cnt; /* counts how many times as member of prog_array */
 	struct mutex ext_mutex; /* mutex for freplace_link_cnt and prog_array_member_cnt */

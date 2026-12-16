@@ -54,7 +54,7 @@ static const struct ima_template_field supported_fields[] = {
 	{.field_id = "bpf-sig-state", .field_init = ima_bpf_sig_state_init,
 	 .field_show = ima_show_template_string},
 	{.field_id = "d-bpf-meta", .field_init = ima_bpf_meta_digest_init,
-	 .field_show = ima_show_template_digest_ng},
+	 .field_show = ima_show_template_digest_ngv2},
 	{.field_id = "modsig", .field_init = ima_eventmodsig_init,
 	 .field_show = ima_show_template_sig},
 	{.field_id = "evmsig", .field_init = ima_eventevmsig_init,
