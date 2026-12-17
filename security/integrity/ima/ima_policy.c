@@ -2093,9 +2093,9 @@ static int ima_parse_rule(char *rule, struct ima_rule_entry *entry)
 			 * the template is already initialised, so
 			 * it's safe to do this unconditionally
 			 */
-			template_desc_init_fields(template_desc->fmt,
-						 &(template_desc->fields),
-						 &(template_desc->num_fields));
+			result = template_desc_init_fields(template_desc->fmt,
+							   &template_desc->fields,
+							   &template_desc->num_fields);
 			entry->template = template_desc;
 			break;
 		case Opt_err:

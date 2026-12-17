@@ -86,6 +86,7 @@ static const struct ima_template_field supported_fields[] = {
 
 static struct ima_template_desc *ima_template;
 static struct ima_template_desc *ima_buf_template;
+static struct ima_template_desc *ima_bpf_template __ro_after_init;
 
 /**
  * ima_template_has_modsig - Check whether template has modsig-related fields.
@@ -295,6 +296,11 @@ struct ima_template_desc *ima_template_desc_buf(void)
 	return ima_buf_template;
 }
 
+struct ima_template_desc *ima_template_desc_bpf(void)
+{
+	return ima_bpf_template;
+}
+
 int __init ima_init_template(void)
 {
 	struct ima_template_desc *template = ima_template_desc_current();
@@ -323,6 +329,21 @@ int __init ima_init_template(void)
 		pr_err("template %s init failed, result: %d\n",
 		       (strlen(template->name) ?
 		       template->name : template->fmt), result);
+
+	if (result || !IS_ENABLED(CONFIG_BPF_SYSCALL))
+		return result;
+
+	ima_bpf_template = lookup_template_desc("ima-bpf");
+	if (!ima_bpf_template) {
+		pr_err("Failed to get ima-bpf template\n");
+		return -EINVAL;
+	}
+	result = template_desc_init_fields(ima_bpf_template->fmt,
+					   &ima_bpf_template->fields,
+					   &ima_bpf_template->num_fields);
+	if (result < 0)
+		pr_err("template %s init failed, result: %d\n",
+		       ima_bpf_template->name, result);
 
 	return result;
 }

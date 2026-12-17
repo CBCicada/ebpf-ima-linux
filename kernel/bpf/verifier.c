@@ -9,6 +9,7 @@
 #include <linux/kernel.h>
 #include <linux/types.h>
 #include <linux/slab.h>
+#include <crypto/sha2.h>
 #include <linux/bpf.h>
 #include <linux/btf.h>
 #include <linux/bpf_verifier.h>
@@ -23944,6 +23945,10 @@ static int bpf_prog_verify_signature(struct bpf_verifier_env *env,
 		verbose(env, "signature verification failed: %d\n", err);
 	} else {
 		verbose(env, "signature verification passed\n");
+		/* Hash only the concatenated map values covered by the signature. */
+		if (map_cnt)
+			sha256(data + insns_sz, data_sz - insns_sz,
+			       prog->aux->sig.meta_digest);
 		prog->aux->sig.keyring_serial = bpf_key_serial(key);
 		prog->aux->sig.keyring_type = bpf_classify_keyring(attr->keyring_id);
 		prog->aux->sig.verdict = BPF_SIG_VERIFIED;

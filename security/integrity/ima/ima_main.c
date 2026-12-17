@@ -1122,10 +1122,35 @@ static void ima_audit_bpf_prog(const struct bpf_prog *prog, int action,
 	audit_log_end(ab);
 }
 
+static void ima_measure_bpf_prog(const struct bpf_prog *prog,
+				 struct ima_template_desc *template, int pcr)
+{
+	const char *name = prog->aux->name;
+	struct ima_event_data event = {
+		.bpf_prog = prog,
+		.filename = name,
+	};
+	struct ima_template_entry *entry;
+	int rc;
+
+	rc = ima_alloc_init_template(&event, &entry, template);
+	if (rc) {
+		integrity_audit_msg(AUDIT_INTEGRITY_PCR, NULL, name,
+				    "measure_bpf", "alloc_entry", rc, 0, rc);
+		return;
+	}
+
+	rc = ima_store_template(entry, 0, NULL, name, pcr);
+	if (rc)
+		ima_free_template_entry(entry);
+}
+
 int ima_bpf_prog_check(const struct bpf_prog *prog)
 {
 	unsigned int flags = READ_ONCE(ima_bpf_policy_actions);
 	unsigned int allowed_keyrings = 0;
+	struct ima_template_desc *template;
+	int pcr = CONFIG_IMA_MEASURE_PCR_IDX;
 	struct lsm_prop prop;
 	const char *cause = NULL;
 	int action, rc = 0, ret = 0;
@@ -1133,10 +1158,11 @@ int ima_bpf_prog_check(const struct bpf_prog *prog)
 	if (!flags)
 		return 0;
 
+	template = ima_template_desc_bpf();
 	security_current_getlsmprop_subj(&prop);
 	action = ima_match_policy(NULL, NULL, current_cred(), &prop,
-				  BPF_PROG_CHECK, 0, flags, NULL, NULL, NULL,
-				  NULL, prog, &allowed_keyrings);
+				  BPF_PROG_CHECK, 0, flags, &pcr, &template,
+				  NULL, NULL, prog, &allowed_keyrings);
 
 	if (IS_ENABLED(CONFIG_IMA_APPRAISE) && (action & IMA_APPRAISE)) {
 		rc = is_binary_blacklisted(prog->digest, sizeof(prog->digest));
@@ -1158,7 +1184,8 @@ int ima_bpf_prog_check(const struct bpf_prog *prog)
 		}
 	}
 
-	/* TODO: If IMA_MEASURE matched and !ret, record the allowed load. */
+	if (!ret && (action & IMA_MEASURE))
+		ima_measure_bpf_prog(prog, template, pcr);
 	if (action & IMA_AUDIT)
 		ima_audit_bpf_prog(prog, action, allowed_keyrings, cause, rc, ret);
 

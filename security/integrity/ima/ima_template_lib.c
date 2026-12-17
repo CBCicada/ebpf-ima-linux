@@ -361,6 +361,9 @@ int ima_eventdigest_init(struct ima_event_data *event_data,
 
 	if (event_data->violation)	/* recording a violation. */
 		goto out;
+	/* BPF has no iint, and its SHA-256 digest does not fit legacy d. */
+	if (!event_data->iint)
+		return -EINVAL;
 
 	if (ima_template_hash_algo_allowed(event_data->iint->ima_hash->algo)) {
 		cur_digest = event_data->iint->ima_hash->digest;
@@ -419,6 +422,11 @@ int ima_eventdigest_ng_init(struct ima_event_data *event_data,
 
 	if (event_data->violation)	/* recording a violation. */
 		goto out;
+	if (event_data->bpf_prog)
+		return ima_eventdigest_init_common(event_data->bpf_prog->digest,
+						   sizeof(event_data->bpf_prog->digest),
+						   DIGEST_TYPE__LAST, HASH_ALGO_SHA256,
+						   field_data);
 
 	cur_digest = event_data->iint->ima_hash->digest;
 	cur_digestsize = event_data->iint->ima_hash->length;
