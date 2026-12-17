@@ -275,6 +275,13 @@ static struct ima_rule_entry critical_data_rules[] __ro_after_init = {
 	{.action = MEASURE, .func = CRITICAL_DATA, .flags = IMA_FUNC},
 };
 
+static struct ima_rule_entry appraise_bpf_rule __ro_after_init = {
+	.action = APPRAISE, .func = BPF_PROG_CHECK, .flags = IMA_FUNC,
+	.appraise_keyrings = BIT(BPF_SIG_KEYRING_BPF) | BIT(BPF_SIG_KEYRING_IMA) |
+			     BIT(BPF_SIG_KEYRING_BUILTIN) | BIT(BPF_SIG_KEYRING_SECONDARY) |
+			     BIT(BPF_SIG_KEYRING_PLATFORM),
+};
+
 /* An array of architecture specific rules */
 static struct ima_rule_entry *arch_policy_entry __ro_after_init;
 
@@ -298,6 +305,7 @@ __setup("ima_tcb", default_measure_policy_setup);
 static bool ima_use_appraise_tcb __initdata;
 static bool ima_use_secure_boot __initdata;
 static bool ima_use_critical_data __initdata;
+static bool ima_use_appraise_bpf __initdata;
 static bool ima_fail_unverifiable_sigs __ro_after_init;
 static int __init policy_setup(char *str)
 {
@@ -314,6 +322,9 @@ static int __init policy_setup(char *str)
 			ima_use_secure_boot = true;
 		else if (strcmp(p, "critical_data") == 0)
 			ima_use_critical_data = true;
+		else if (IS_ENABLED(CONFIG_BPF_SYSCALL) && IS_ENABLED(CONFIG_IMA_APPRAISE) &&
+			 strcmp(p, "appraise_bpf") == 0)
+			ima_use_appraise_bpf = true;
 		else if (strcmp(p, "fail_securely") == 0)
 			ima_fail_unverifiable_sigs = true;
 		else
@@ -1079,6 +1090,9 @@ void __init ima_init_policy(void)
 		add_rules(critical_data_rules,
 			  ARRAY_SIZE(critical_data_rules),
 			  IMA_DEFAULT_POLICY);
+
+	if (ima_use_appraise_bpf)
+		add_rules(&appraise_bpf_rule, 1, IMA_DEFAULT_POLICY);
 
 	atomic_set(&ima_setxattr_allowed_hash_algorithms, 0);
 
@@ -2112,13 +2126,8 @@ static int ima_parse_rule(char *rule, struct ima_rule_entry *entry)
 		temp_ima_appraise |= ima_appraise_flag(entry->func);
 
 	if (!result && entry->func == BPF_PROG_CHECK && entry->action == APPRAISE &&
-	    !(entry->flags & IMA_BPF_KEYRINGS)) {
-		int i;
-
-		for (i = 0; i < ARRAY_SIZE(bpf_keyring_names); i++)
-			if (bpf_keyring_names[i])
-				entry->appraise_keyrings |= BIT(i);
-	}
+	    !(entry->flags & IMA_BPF_KEYRINGS))
+		entry->appraise_keyrings = appraise_bpf_rule.appraise_keyrings;
 
 	if (!result && entry->flags & IMA_MODSIG_ALLOWED) {
 		template_desc = entry->template ? entry->template :

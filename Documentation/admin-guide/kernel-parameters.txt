@@ -2363,7 +2363,7 @@ Kernel parameters
 	ima_policy=	[IMA]
 			The builtin policies to load during IMA setup.
 			Format: "tcb | appraise_tcb | secure_boot |
-				 fail_securely | critical_data"
+				 fail_securely | critical_data | appraise_bpf"
 
 			The "tcb" policy measures all programs exec'd, files
 			mmap'd for exec, and all files opened with the read
@@ -2384,6 +2384,18 @@ Kernel parameters
 
 			The "critical_data" policy measures kernel integrity
 			critical data.
+
+			The "appraise_bpf" policy is equivalent to
+			"appraise func=BPF_PROG_CHECK". It appraises BPF program
+			loads from IMA policy initialization until the first
+			custom policy replaces the default policy. Include the
+			rule in the custom policy to continue appraisal. Requires
+			CONFIG_BPF_SYSCALL and CONFIG_IMA_APPRAISE.
+
+			Warning: Enforce mode rejects unsigned BPF programs,
+			including systemd's eBPF loads, such as its IP filters.
+			If the initramfs or a required service depends on such
+			a program, the system may fail to boot.
 
 	ima_tcb		[IMA] Deprecated.  Use ima_policy= instead.
 			Load a policy which meets the needs of the Trusted
