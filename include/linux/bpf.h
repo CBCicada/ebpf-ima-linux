@@ -1874,6 +1874,12 @@ enum bpf_sig_keyring {
 	BPF_SIG_KEYRING_IMA,
 };
 
+struct bpf_loader_record {
+	struct bpf_loader_record *parent;
+	refcount_t refs;
+	u8 loader_digest[SHA256_DIGEST_SIZE];
+};
+
 struct bpf_prog_aux {
 	atomic64_t refcnt;
 	u32 used_map_cnt;
@@ -1931,6 +1937,10 @@ struct bpf_prog_aux {
 		u8 verdict;
 		u8 meta_digest[SHA256_DIGEST_SIZE];
 	} sig;
+#ifdef CONFIG_BPF_SYSCALL
+	/* NULL unless another BPF program issued this program's load. */
+	struct bpf_loader_record *load_parent;
+#endif
 	u64 prog_array_member_cnt; /* counts how many times as member of prog_array */
 	struct mutex ext_mutex; /* mutex for freplace_link_cnt and prog_array_member_cnt */
 	struct bpf_arena *arena;
@@ -2884,6 +2894,7 @@ bool bpf_jit_bypass_spec_v4(void);
 DECLARE_PER_CPU(int, bpf_prog_active);
 extern struct mutex bpf_stats_enabled_mutex;
 enum bpf_prog_type bpf_expected_attach_prog_type(enum bpf_attach_type type);
+void bpf_loader_record_put(struct bpf_loader_record *record);
 
 /*
  * Block execution of BPF programs attached to instrumentation (perf,

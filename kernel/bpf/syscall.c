@@ -2946,10 +2946,40 @@ int __init __used bpf_multi_func(void) { return 0; }
 
 BTF_ID_LIST_GLOBAL_SINGLE(bpf_multi_func_btf_id, func, bpf_multi_func)
 
+void bpf_loader_record_put(struct bpf_loader_record *record)
+{
+	/* When we free a record, we drop its reference to its parent. */
+	while (record && refcount_dec_and_test(&record->refs)) {
+		struct bpf_loader_record *parent = record->parent;
+
+		kfree(record);
+		record = parent;
+		cond_resched();
+	}
+}
+
+static int bpf_prog_set_load_parent(struct bpf_prog_aux *child, const struct bpf_prog_aux *caller)
+{
+	struct bpf_loader_record *record;
+
+	record = kmalloc_obj(*record, bpf_memcg_flags(GFP_KERNEL));
+	if (!record)
+		return -ENOMEM;
+
+	memcpy(record->loader_digest, caller->prog->digest, sizeof(record->loader_digest));
+	record->parent = caller->load_parent;
+	if (record->parent)
+		refcount_inc(&record->parent->refs);
+	refcount_set(&record->refs, 1);
+	child->load_parent = record;
+	return 0;
+}
+
 /* last field in 'union bpf_attr' used by this command */
 #define BPF_PROG_LOAD_LAST_FIELD keyring_id
 
-static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_attr *attr_log)
+static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_attr *attr_log,
+			 struct bpf_prog_aux *caller)
 {
 	enum bpf_prog_type type = attr->prog_type;
 	struct bpf_prog *prog, *dst_prog = NULL;
@@ -3169,6 +3199,12 @@ static int bpf_prog_load(union bpf_attr *attr, bpfptr_t uattr, struct bpf_log_at
 			       sizeof(attr->prog_name));
 	if (err < 0)
 		goto free_prog;
+
+	if (caller) {
+		err = bpf_prog_set_load_parent(prog->aux, caller);
+		if (err)
+			goto free_prog;
+	}
 
 	/* run eBPF verifier */
 	err = bpf_check(&prog, attr, uattr, attr_log);
@@ -6438,7 +6474,7 @@ static int prog_stream_open(union bpf_attr *attr)
 }
 
 static int __sys_bpf(enum bpf_cmd cmd, bpfptr_t uattr, unsigned int size,
-		     bpfptr_t uattr_common, unsigned int size_common)
+		     bpfptr_t uattr_common, unsigned int size_common, struct bpf_prog_aux *caller)
 {
 	struct bpf_common_attr attr_common;
 	u32 offsetof_log_true_size = 0;
@@ -6501,7 +6537,7 @@ static int __sys_bpf(enum bpf_cmd cmd, bpfptr_t uattr, unsigned int size,
 		err = bpf_log_attr_init(&attr_log, attr.log_buf, attr.log_size, attr.log_level,
 					offsetof_log_true_size, uattr, &attr_common, uattr_common,
 					size_common);
-		err = err ?: bpf_prog_load(&attr, uattr, &attr_log);
+		err = err ?: bpf_prog_load(&attr, uattr, &attr_log, caller);
 		break;
 	case BPF_OBJ_PIN:
 		err = bpf_obj_pin(&attr);
@@ -6623,7 +6659,8 @@ static int __sys_bpf(enum bpf_cmd cmd, bpfptr_t uattr, unsigned int size,
 SYSCALL_DEFINE5(bpf, int, cmd, union bpf_attr __user *, uattr, unsigned int, size,
 		struct bpf_common_attr __user *, uattr_common, unsigned int, size_common)
 {
-	return __sys_bpf(cmd, USER_BPFPTR(uattr), size, USER_BPFPTR(uattr_common), size_common);
+	return __sys_bpf(cmd, USER_BPFPTR(uattr), size, USER_BPFPTR(uattr_common),
+			 size_common, NULL);
 }
 
 static bool syscall_prog_is_valid_access(int off, int size,
@@ -6637,7 +6674,8 @@ static bool syscall_prog_is_valid_access(int off, int size,
 	return true;
 }
 
-BPF_CALL_3(bpf_sys_bpf, int, cmd, union bpf_attr *, attr, u32, attr_size)
+BPF_CALL_4(bpf_sys_bpf, int, cmd, union bpf_attr *, attr, u32, attr_size,
+	   struct bpf_prog_aux *, caller)
 {
 	if (bpf_in_async_cb())
 		return -EPERM;
@@ -6656,7 +6694,7 @@ BPF_CALL_3(bpf_sys_bpf, int, cmd, union bpf_attr *, attr, u32, attr_size)
 	default:
 		return -EINVAL;
 	}
-	return __sys_bpf(cmd, KERNEL_BPFPTR(attr), attr_size, KERNEL_BPFPTR(NULL), 0);
+	return __sys_bpf(cmd, KERNEL_BPFPTR(attr), attr_size, KERNEL_BPFPTR(NULL), 0, caller);
 }
 
 /* To shut up -Wmissing-prototypes.
@@ -6703,7 +6741,7 @@ int kern_sys_bpf(int cmd, union bpf_attr *attr, unsigned int size)
 		return 0;
 #endif
 	default:
-		return ____bpf_sys_bpf(cmd, attr, size);
+		return ____bpf_sys_bpf(cmd, attr, size, NULL);
 	}
 }
 EXPORT_SYMBOL_NS(kern_sys_bpf, "BPF_INTERNAL");
@@ -6716,6 +6754,7 @@ static const struct bpf_func_proto bpf_sys_bpf_proto = {
 	.arg1_type	= ARG_ANYTHING,
 	.arg2_type	= ARG_PTR_TO_MEM | MEM_RDONLY,
 	.arg3_type	= ARG_MEM_SIZE,
+	.arg4_type	= ARG_PTR_TO_PROG_AUX,
 };
 
 const struct bpf_func_proto * __weak
