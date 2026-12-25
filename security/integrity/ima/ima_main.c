@@ -17,6 +17,9 @@
 
 #include <linux/module.h>
 #include <linux/file.h>
+#include <linux/filter.h>
+#include <linux/seq_buf.h>
+#include <crypto/sha2.h>
 #include <linux/binfmts.h>
 #include <linux/kernel_read_file.h>
 #include <linux/mount.h>
@@ -1351,7 +1354,75 @@ static int __init init_ima(void)
 	return error;
 }
 
+#ifdef CONFIG_BPF_SYSCALL
+#define IMA_BPF_RECORD_VERSION 1U
+
+static const char *ima_bpf_sig_state(const struct bpf_prog_aux *aux)
+{
+	if (aux->sig.verdict == BPF_SIG_UNSIGNED)
+		return "unsigned";
+	if (aux->sig.verdict != BPF_SIG_VERIFIED)
+		return "unknown";
+
+	switch (aux->sig.keyring_type) {
+	case BPF_SIG_KEYRING_BUILTIN:
+		return "verified:builtin";
+	case BPF_SIG_KEYRING_SECONDARY:
+		return "verified:secondary";
+	case BPF_SIG_KEYRING_PLATFORM:
+		return "verified:platform";
+	case BPF_SIG_KEYRING_BPF:
+		return "verified:bpf";
+	case BPF_SIG_KEYRING_USER:
+		return "verified:user";
+	default:
+		return "unknown";
+	}
+}
+
+static int ima_bpf_prog_load(struct bpf_prog *prog, union bpf_attr *attr,
+			     struct bpf_token *token, bool kernel)
+{
+	/*
+	 * At most 214 bytes in v1, including NUL: 15 name bytes, 64 digest
+	 * hex digits, two 10-digit types, and room for a signed key serial.
+	 */
+	DECLARE_SEQ_BUF(data, 256);
+	u8 digest[SHA256_DIGEST_SIZE];
+	int action;
+
+	/* Check whether policy measures critical data labeled "bpf". */
+	if (!(ima_policy_flag & IMA_MEASURE))
+		return 0;
+
+	action = ima_match_policy(&nop_mnt_idmap, NULL, current_cred(), NULL,
+				  CRITICAL_DATA, 0, IMA_MEASURE, NULL, NULL,
+				  "bpf", NULL);
+	if (!(action & IMA_MEASURE))
+		return 0;
+
+	/* Construct the bpf_load measurement payload. */
+	sha256((const u8 *)prog->insnsi, bpf_prog_insn_size(prog), digest);
+	seq_buf_printf(&data, "version=%u;", IMA_BPF_RECORD_VERSION);
+	seq_buf_printf(&data, "name=%s;prog_type=%u;expected_attach_type=%u;",
+		       prog->aux->name, prog->type, prog->expected_attach_type);
+	seq_buf_printf(&data, "insn_digest=sha256:%*phN;sig=%s;",
+		       SHA256_DIGEST_SIZE, digest,
+		       ima_bpf_sig_state(prog->aux));
+	if (prog->aux->sig.keyring_type == BPF_SIG_KEYRING_USER)
+		seq_buf_printf(&data, "keyring_serial=%d;",
+			       prog->aux->sig.keyring_serial);
+
+	ima_measure_critical_data("bpf", "bpf_load", data.buffer,
+				  seq_buf_used(&data), false, NULL, 0);
+	return 0;
+}
+#endif
+
 static struct security_hook_list ima_hooks[] __ro_after_init = {
+#ifdef CONFIG_BPF_SYSCALL
+	LSM_HOOK_INIT(bpf_prog_load, ima_bpf_prog_load),
+#endif
 	LSM_HOOK_INIT(bprm_check_security, ima_bprm_check),
 	LSM_HOOK_INIT(bprm_creds_for_exec, ima_bprm_creds_for_exec),
 	LSM_HOOK_INIT(bprm_creds_from_file, ima_creds_check),
