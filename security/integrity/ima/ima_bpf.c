@@ -3,6 +3,8 @@
 #include <linux/ima.h>
 #include <linux/lsm_hooks.h>
 #include <linux/seq_buf.h>
+#include <linux/slab.h>
+#include <linux/string.h>
 
 #include "ima.h"
 
@@ -26,6 +28,40 @@ static const char *ima_bpf_keyring_name(enum bpf_sig_keyring keyring)
 	}
 }
 
+static struct bpf_insn *ima_bpf_normalized_copy(const struct bpf_prog *prog)
+{
+	struct bpf_insn *copy;
+	unsigned int i;
+
+	copy = kvmemdup(prog->insnsi, bpf_prog_insn_size(prog),
+			GFP_KERNEL_ACCOUNT);
+	if (!copy)
+		return NULL;
+
+	for (i = 0; i + 1 < prog->len; i++) {
+		struct bpf_insn *insn = &copy[i];
+
+		if (insn->code != (BPF_LD | BPF_IMM | BPF_DW) ||
+		    insn[1].code || insn[1].dst_reg || insn[1].src_reg ||
+		    insn[1].off)
+			continue;
+
+		switch (insn->src_reg) {
+		case BPF_PSEUDO_MAP_FD:
+		case BPF_PSEUDO_MAP_VALUE:
+			insn->imm = 0;
+			break;
+		case BPF_PSEUDO_BTF_ID:
+			/* Keep zero for vmlinux; set any supplied FD to one. */
+			if (insn[1].imm != 0)
+				insn[1].imm = 1;
+			break;
+		}
+	}
+
+	return copy;
+}
+
 /**
  * ima_bpf_prog_load() - Measure a BPF program load attempt as critical data
  * @prog: BPF program being loaded
@@ -33,8 +69,8 @@ static const char *ima_bpf_keyring_name(enum bpf_sig_keyring keyring)
  * @token: BPF token used for the load, or NULL
  * @kernel: true if the load originated in the kernel
  *
- * If selected by IMA policy, record the digest of the submitted instructions
- * and the BPF signature verdict. The verifier can still reject the program.
+ * If selected by IMA policy, record the FD-normalized instruction digest and
+ * the BPF signature verdict. The verifier can still reject the program.
  *
  * Return: Always 0.
  */
@@ -47,15 +83,22 @@ static int ima_bpf_prog_load(struct bpf_prog *prog, union bpf_attr *attr,
 	struct ima_max_digest_data hash;
 	struct ima_digest_data *hash_hdr =
 		container_of(&hash.hdr, struct ima_digest_data, hdr);
+	struct bpf_insn *copy;
+	int rc;
 
 	/* IMA initializes hashing before activating its policy. */
 	if (!ima_policy_flag)
 		return 0;
 
+	copy = ima_bpf_normalized_copy(prog);
+	if (!copy)
+		return 0;
+
 	hash_hdr->algo = ima_hash_algo;
+	rc = ima_calc_buffer_hash(copy, bpf_prog_insn_size(prog), hash_hdr);
+	kvfree(copy);
 	/* On a hash error, skip measurement without denying the load. */
-	if (ima_calc_buffer_hash(prog->insnsi, bpf_prog_insn_size(prog),
-				 hash_hdr))
+	if (rc)
 		return 0;
 
 	/* Construct the bpf_load measurement payload. */
